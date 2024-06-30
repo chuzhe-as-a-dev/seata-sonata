@@ -16,7 +16,10 @@
 package io.seata.rm.datasource.xa;
 
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.concurrent.ThreadLocalRandom;
 import javax.sql.PooledConnection;
 import javax.sql.XAConnection;
 import javax.transaction.xa.XAException;
@@ -25,6 +28,7 @@ import javax.transaction.xa.XAResource;
 import io.seata.common.DefaultValues;
 import io.seata.common.util.StringUtils;
 import io.seata.config.ConfigurationFactory;
+import io.seata.core.constants.DBType;
 import io.seata.core.exception.TransactionException;
 import io.seata.core.model.BranchStatus;
 import io.seata.core.model.BranchType;
@@ -35,6 +39,7 @@ import io.seata.sqlparser.util.JdbcConstants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static io.seata.common.ConfigurationKeys.SONATA_DUMMY_TABLE_SIZE;
 import static io.seata.common.ConfigurationKeys.XA_BRANCH_EXECUTION_TIMEOUT;
 
 /**
@@ -48,6 +53,9 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
 
     private static final int BRANCH_EXECUTION_TIMEOUT = ConfigurationFactory.getInstance().getInt(XA_BRANCH_EXECUTION_TIMEOUT,
             DefaultValues.DEFAULT_XA_BRANCH_EXECUTION_TIMEOUT);
+
+    private static final int DUMMY_TABLE_SIZE = ConfigurationFactory.getInstance().getInt(SONATA_DUMMY_TABLE_SIZE,
+            DefaultValues.DEFAULT_SONATA_DUMMY_TABLE_SIZE);
 
     private volatile boolean currentAutoCommitStatus = true;
 
@@ -120,6 +128,12 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
      */
     public synchronized void xaCommit(String xid, long branchId, String applicationData) throws XAException {
         XAXid xaXid = XAXidBuilder.build(xid, branchId);
+
+        // additional CC for commit ordering.
+        if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
+            rollbackHelperTxn(xaXid);
+        }
+
         xaResource.commit(xaXid, false);
         releaseIfNecessary();
     }
@@ -132,6 +146,12 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
      */
     public synchronized void xaRollback(String xid, long branchId, String applicationData) throws XAException {
         XAXid xaXid = XAXidBuilder.build(xid, branchId);
+
+        // additional CC for commit ordering.
+        if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
+            rollbackHelperTxn(xaXid);
+        }
+
         xaRollback(xaXid);
     }
 
@@ -142,7 +162,32 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
      */
     public void xaRollback(XAXid xaXid) throws XAException {
         xaResource.rollback(xaXid);
+
+        if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
+            rollbackHelperTxn(xaXid);
+        }
+
         releaseIfNecessary();
+    }
+
+    private void rollbackHelperTxn(XAXid xaXid) {
+        Integer helperTxnId = resource.getHelperTxnId(xaXid);
+
+        if (helperTxnId == null) {
+            LOGGER.warn("Helper txn ID not found when trying to terminate xid {}", xaXid);
+        } else {
+            try (Connection helperConn = resource.getPgHelperConnection();
+                 Statement helperStmt = helperConn.createStatement()) {
+                int ret = helperStmt.executeUpdate("rollback prepared '" + helperTxnId + "'");
+                if (ret != 0) {
+                    throw new RuntimeException(String.format("PostgreSQL txn rollback returned %i, which should be 0 instead", ret));
+                }
+            } catch (SQLException e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        resource.forgetHelperTxnId(xaXid);  // forget after actually rolling back!
     }
 
     @Override
@@ -205,6 +250,52 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
             throw new SQLException("should NOT commit on an inactive session", SQLSTATE_XA_NOT_END);
         }
         try {
+            // additional CC for commit ordering.
+            ThreadLocalRandom random = ThreadLocalRandom.current();
+            int key = Math.floorMod(random.nextInt(), DUMMY_TABLE_SIZE);
+            int value = random.nextInt();
+            if (DBType.MYSQL.name().equalsIgnoreCase(resource.getDbType())) {
+                try (Statement stmt = createStatement()) {
+                    int affected = stmt.executeUpdate("insert into `MySQL Dummies` (`key`, value) values (" + key + "," + value + ") on duplicate key update value=" + value + ", updated_at=now()");
+                    if (affected != 1) {
+                        throw new RuntimeException(String.format("MySQL dummy write affected %i row(s), which should be 1 instead", affected));
+                    }
+                }
+            } else if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
+                int helperTxnId;
+                while (true) {
+                    helperTxnId = random.nextInt();
+                    boolean saved = resource.saveHelperTxnId(xaBranchXid, helperTxnId);
+                    if (saved) {
+                        break;
+                    }
+                }
+
+                try (Connection helperConn = resource.getPgHelperConnection()) {
+                    helperConn.setAutoCommit(false);
+
+                    try (Statement helperStmt = helperConn.createStatement()) {
+                        try (ResultSet rs = helperStmt.executeQuery("select count(*) from \"PostgreSQL Dummies\" where key=" + key)) {
+                            if (rs.next()) {
+                                rs.getInt(1); // to make sure read is executed in the DB
+                            }
+                        }
+
+                        int ret = helperStmt.executeUpdate("prepare transaction '" + helperTxnId + "'");
+                        if (ret != 0) {
+                            throw new RuntimeException(String.format("PostgreSQL txn prepare returned %i, which should be 0 instead", ret));
+                        }
+                    }
+                }
+
+                try (Statement stmt = createStatement()) {
+                    int affected = stmt.executeUpdate("insert into \"PostgreSQL Dummies\" (key, value) values (" + key + "," + value + ") on conflict on constraint \"PostgreSQL Dummies_pk\" do update set value=" + value + ", updated_at=current_timestamp");
+                    if (affected != 1) {
+                        throw new RuntimeException(String.format("PostgreSQL dummy write affected %i row(s), which should be 1 instead", affected));
+                    }
+                }
+            }
+
             // XA End: Success
             end(XAResource.TMSUCCESS);
             long now = System.currentTimeMillis();

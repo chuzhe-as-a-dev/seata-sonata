@@ -307,4 +307,6 @@ public interface DefaultValues {
      * Default druid location in classpath
      */
     String DRUID_LOCATION = "lib/sqlparser/druid.jar";
+
+    int DEFAULT_SONATA_DUMMY_TABLE_SIZE = 10000;
 }

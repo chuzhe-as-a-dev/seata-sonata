@@ -15,15 +15,6 @@
  */
 package io.seata.rm;
 
-import java.io.PrintWriter;
-import java.sql.Driver;
-import java.sql.SQLException;
-import java.sql.SQLFeatureNotSupportedException;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
-import java.util.logging.Logger;
-import javax.sql.DataSource;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import io.seata.common.exception.ShouldNeverHappenException;
@@ -34,6 +25,20 @@ import io.seata.core.model.Resource;
 import io.seata.rm.datasource.SeataDataSourceProxy;
 import io.seata.rm.datasource.xa.Holdable;
 import io.seata.rm.datasource.xa.Holder;
+import io.seata.rm.datasource.xa.XAXid;
+
+import javax.sql.DataSource;
+import java.io.PrintWriter;
+import java.sql.Connection;
+import java.sql.Driver;
+import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ConcurrentSkipListSet;
+import java.util.concurrent.TimeUnit;
+import java.util.logging.Logger;
 
 /**
  * Base class of those DataSources working as Seata Resource.
@@ -55,6 +60,10 @@ public abstract class BaseDataSourceResource<T extends Holdable> implements Seat
     protected Driver driver;
 
     private boolean shouldBeHeld = false;
+
+    protected DataSource poolingPgDataSource;
+    protected ConcurrentMap<XAXid, Integer> xidHelperTxnIdMapping = new ConcurrentHashMap<>();
+    protected ConcurrentSkipListSet<Integer> helperTxnIds = new ConcurrentSkipListSet<>();
 
     private Map<String, T> keeper = new ConcurrentHashMap<>();
 
@@ -190,7 +199,7 @@ public abstract class BaseDataSourceResource<T extends Holdable> implements Seat
         T x = keeper.remove(key);
         if (x != value) {
             throw new ShouldNeverHappenException("something wrong with keeper, released[" + x +
-                "] but[" + value + "] is wanted with key[" + key + "]");
+                    "] but[" + value + "] is wanted with key[" + key + "]");
         }
         value.setHeld(false);
         return x;
@@ -225,5 +234,40 @@ public abstract class BaseDataSourceResource<T extends Holdable> implements Seat
 
     public void setShouldBeHeld(boolean shouldBeHeld) {
         this.shouldBeHeld = shouldBeHeld;
+    }
+
+    public Connection getPgHelperConnection() throws SQLException {
+        return poolingPgDataSource.getConnection();
+    }
+
+    public Integer getHelperTxnId(XAXid xid) {
+        return xidHelperTxnIdMapping.get(xid);
+    }
+
+    public boolean saveHelperTxnId(XAXid xid, int helperTxnId) {
+        if (helperTxnIds.add(helperTxnId)) {
+            Integer prev = xidHelperTxnIdMapping.putIfAbsent(xid, helperTxnId);
+            if (prev != null) {
+                throw new RuntimeException(
+                        String.format("A helper txn ID (%i) is already associated with global txn %s, when trying to save another helper txn ID (%i)",
+                                prev, xid, helperTxnId));
+            }
+            return true;
+        }
+
+        return false; // conflict with another active helper txn
+    }
+
+    public void forgetHelperTxnId(XAXid xid) {
+        Integer prev = xidHelperTxnIdMapping.remove(xid);
+        if (prev == null) {
+            throw new RuntimeException(
+                    String.format("Helper txn ID not found during forgetting global txn %s", xid));
+        }
+
+        boolean recorded = helperTxnIds.remove(prev);
+        if (!recorded) {
+            throw new RuntimeException(String.format("A helper txn ID (%i) not found in the ID set when forgetting", prev));
+        }
     }
 }

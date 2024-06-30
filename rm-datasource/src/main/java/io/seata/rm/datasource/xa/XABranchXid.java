@@ -16,6 +16,7 @@
 package io.seata.rm.datasource.xa;
 
 import java.io.UnsupportedEncodingException;
+import java.util.Objects;
 
 /**
  * Xid in XA Protocol. Wrap info of Seata xid and branchId.
@@ -124,5 +125,22 @@ public class XABranchXid implements XAXid {
     @Override
     public String toString() {
         return xid + BRANCH_ID_PREFIX + branchId;
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (obj instanceof XAXid) {
+            XAXid other = (XAXid) obj;
+            return Objects.equals(xid, other.getGlobalXid()) && branchId == other.getBranchId();
+        }
+        return false;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(xid, branchId);
     }
 }

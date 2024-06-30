@@ -15,14 +15,8 @@
  */
 package io.seata.rm.datasource.xa;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.util.Optional;
-import javax.sql.DataSource;
-import javax.sql.XAConnection;
-
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
 import io.seata.core.constants.DBType;
 import io.seata.core.context.RootContext;
 import io.seata.core.model.BranchType;
@@ -31,8 +25,17 @@ import io.seata.rm.DefaultResourceManager;
 import io.seata.rm.datasource.SeataDataSourceProxy;
 import io.seata.rm.datasource.util.JdbcUtils;
 import io.seata.rm.datasource.util.XAUtils;
+import org.postgresql.ds.PGSimpleDataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import javax.sql.DataSource;
+import javax.sql.XAConnection;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.Optional;
 
 /**
  * DataSource proxy for XA mode.
@@ -80,6 +83,20 @@ public class DataSourceProxyXA extends AbstractDataSourceProxyXA {
         });
         //Set the default branch type to 'XA' in the RootContext.
         RootContext.setDefaultBranchType(this.getBranchType());
+
+        // Connection pool for PG's helper txns
+        if (DBType.POSTGRESQL.name().equalsIgnoreCase(dbType)) {
+            if (dataSource instanceof HikariDataSource) {
+                this.poolingPgDataSource = dataSource;
+            } else if (dataSource instanceof PGSimpleDataSource){
+                HikariConfig config = new HikariConfig();
+                config.setDataSource(dataSource);
+                config.setAutoCommit(false);
+                this.poolingPgDataSource = new HikariDataSource(config);
+            } else {
+                throw new RuntimeException(String.format("Unsupported PostgreSQL data source class: %s", dataSource.getClass().getName()));
+            }
+        }
     }
 
     @Override

@@ -100,6 +100,8 @@ public class ResourceManagerXA extends AbstractDataSourceCacheResourceManager {
                 }
             }
         }
+
+        // TCZ: maybe register our deadlock checker here?
     }
 
     @Override

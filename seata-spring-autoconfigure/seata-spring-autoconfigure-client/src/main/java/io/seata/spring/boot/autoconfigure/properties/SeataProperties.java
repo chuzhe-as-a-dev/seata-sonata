@@ -78,6 +78,8 @@ public class SeataProperties {
     @Autowired
     private SpringCloudAlibabaConfiguration springCloudAlibabaConfiguration;
 
+    private int sonataDummyTableSize;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -179,6 +181,15 @@ public class SeataProperties {
 
     public SeataProperties setSecretKey(String secretKey) {
         this.secretKey = secretKey;
+        return this;
+    }
+
+    public int getSonataDummyTableSize() {
+        return sonataDummyTableSize;
+    }
+
+    public SeataProperties setSonataDummyTableSize(int sonataDummyTableSize) {
+        this.sonataDummyTableSize = sonataDummyTableSize;
         return this;
     }
 }
