@@ -331,7 +331,15 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         try {
             if (!rollBacked) {
                 // XA End: Fail
-                xaResource.end(this.xaBranchXid, XAResource.TMFAIL);
+                try {
+                    xaResource.end(this.xaBranchXid, XAResource.TMFAIL);
+                } catch (XAException e) {
+                    // In MySQL, deadlock would automatically "roll back" branch txn, triggering error 1614. Still, we
+                    // are able to call "XA ROLLBACK xid". So we just mask this exception for this particular case.
+                    if (!DBType.MYSQL.name().equalsIgnoreCase(resource.getDbType()) || e.errorCode == 1614) {
+                        throw e;
+                    }
+                }
                 xaRollback(xaBranchXid);
             }
             // Branch Report to TC
