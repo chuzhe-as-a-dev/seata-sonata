@@ -184,10 +184,10 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                 }
             } catch (SQLException e) {
                 throw new RuntimeException(e);
+            } finally {
+                resource.forgetHelperTxnId(xaXid);  // forget after actually rolling back!
             }
         }
-
-        resource.forgetHelperTxnId(xaXid);  // forget after actually rolling back!
     }
 
     @Override
