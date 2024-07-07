@@ -256,9 +256,15 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
             int value = random.nextInt();
             if (DBType.MYSQL.name().equalsIgnoreCase(resource.getDbType())) {
                 try (Statement stmt = createStatement()) {
-                    int affected = stmt.executeUpdate("insert into `MySQL Dummies` (`key`, value) values (" + key + "," + value + ") on duplicate key update value=" + value + ", updated_at=now()");
-                    if (affected != 1) {
-                        throw new RuntimeException(String.format("MySQL dummy write affected %i row(s), which should be 1 instead", affected));
+                    int retry = 0;
+                    int affected = 0;
+                    // Note: affected=1 for insert; =2 for update; =0 for update but value unchanged
+                    while (affected == 0) {
+                        affected = stmt.executeUpdate("insert into `MySQL Dummies` (`key`, value) values (" + key + "," + value + ") on duplicate key update value=" + value + ", updated_at=now()");
+                        retry++;
+                        if (retry > 5) {
+                            LOGGER.warn("MySQL random dummy writes generated conflict with existing rows in {} consecutive attempts! This is super unlikely to occur, please investigate.", retry);
+                        }
                     }
                 }
             } else if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
