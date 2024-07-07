@@ -180,7 +180,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                  Statement helperStmt = helperConn.createStatement()) {
                 int ret = helperStmt.executeUpdate("rollback prepared '" + helperTxnId + "'");
                 if (ret != 0) {
-                    throw new RuntimeException(String.format("PostgreSQL txn rollback returned %i, which should be 0 instead", ret));
+                    throw new RuntimeException(String.format("PostgreSQL txn rollback returned %d, which should be 0 instead", ret));
                 }
             } catch (SQLException e) {
                 throw new RuntimeException(e);
@@ -283,7 +283,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
 
                         int ret = helperStmt.executeUpdate("prepare transaction '" + helperTxnId + "'");
                         if (ret != 0) {
-                            throw new RuntimeException(String.format("PostgreSQL txn prepare returned %i, which should be 0 instead", ret));
+                            throw new RuntimeException(String.format("PostgreSQL txn prepare returned %d, which should be 0 instead", ret));
                         }
                     }
                 }
@@ -291,7 +291,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                 try (Statement stmt = createStatement()) {
                     int affected = stmt.executeUpdate("insert into \"PostgreSQL Dummies\" (key, value) values (" + key + "," + value + ") on conflict on constraint \"PostgreSQL Dummies_pk\" do update set value=" + value + ", updated_at=current_timestamp");
                     if (affected != 1) {
-                        throw new RuntimeException(String.format("PostgreSQL dummy write affected %i row(s), which should be 1 instead", affected));
+                        throw new RuntimeException(String.format("PostgreSQL dummy write affected %d row(s), which should be 1 instead", affected));
                     }
                 }
             }
