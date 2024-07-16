@@ -80,6 +80,10 @@ public class SeataProperties {
 
     private int sonataDummyTableSize;
 
+    private String sonataMysqlDummyTable;
+
+    private String sonataPgDummyTable;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -190,6 +194,24 @@ public class SeataProperties {
 
     public SeataProperties setSonataDummyTableSize(int sonataDummyTableSize) {
         this.sonataDummyTableSize = sonataDummyTableSize;
+        return this;
+    }
+
+    public String getSonataMysqlDummyTable() {
+        return sonataMysqlDummyTable;
+    }
+
+    public SeataProperties setSonataMysqlDummyTable(String sonataMysqlDummyTable) {
+        this.sonataMysqlDummyTable = sonataMysqlDummyTable;
+        return this;
+    }
+
+    public String getSonataPgDummyTable() {
+        return sonataPgDummyTable;
+    }
+
+    public SeataProperties setSonataPgDummyTable(String sonataPgDummyTable) {
+        this.sonataPgDummyTable = sonataPgDummyTable;
         return this;
     }
 }

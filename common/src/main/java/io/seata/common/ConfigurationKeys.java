@@ -983,4 +983,8 @@ public interface ConfigurationKeys {
     String ENABLE_PARALLEL_HANDLE_BRANCH_KEY = SERVER_PREFIX + "enableParallelHandleBranch";
 
     String SONATA_DUMMY_TABLE_SIZE = "sonataDummyTableSize";
+
+    String SONATA_MYSQL_DUMMY_TABLE = "sonataMysqlDummyTable";
+
+    String SONATA_PG_DUMMY_TABLE = "sonataPgDummyTable";
 }

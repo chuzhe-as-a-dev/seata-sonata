@@ -39,8 +39,7 @@ import io.seata.sqlparser.util.JdbcConstants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import static io.seata.common.ConfigurationKeys.SONATA_DUMMY_TABLE_SIZE;
-import static io.seata.common.ConfigurationKeys.XA_BRANCH_EXECUTION_TIMEOUT;
+import static io.seata.common.ConfigurationKeys.*;
 
 /**
  * Connection proxy for XA mode.
@@ -56,6 +55,12 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
 
     private static final int DUMMY_TABLE_SIZE = ConfigurationFactory.getInstance().getInt(SONATA_DUMMY_TABLE_SIZE,
             DefaultValues.DEFAULT_SONATA_DUMMY_TABLE_SIZE);
+
+    private static final String MYSQL_DUMMY_TABLE = ConfigurationFactory.getInstance().getConfig(SONATA_MYSQL_DUMMY_TABLE,
+            DefaultValues.DEFAULT_SONATA_MYSQL_DUMMY_TABLE);
+
+    private static final String PG_DUMMY_TABLE = ConfigurationFactory.getInstance().getConfig(SONATA_PG_DUMMY_TABLE,
+            DefaultValues.DEFAULT_SONATA_PG_DUMMY_TABLE);
 
     private volatile boolean currentAutoCommitStatus = true;
 
@@ -260,7 +265,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                     int affected = 0;
                     // Note: affected=1 for insert; =2 for update; =0 for update but value unchanged
                     while (affected == 0) {
-                        affected = stmt.executeUpdate("insert into `MySQL Dummies` (`key`, value) values (" + key + "," + value + ") on duplicate key update value=" + value + ", updated_at=now()");
+                        affected = stmt.executeUpdate("insert into `" + MYSQL_DUMMY_TABLE + "` (`key`, value) values (" + key + "," + value + ") on duplicate key update value=" + value + ", updated_at=now()");
                         retry++;
                         if (retry > 5) {
                             LOGGER.warn("MySQL random dummy writes generated conflict with existing rows in {} consecutive attempts! This is super unlikely to occur, please investigate.", retry);
@@ -281,7 +286,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                     helperConn.setAutoCommit(false);
 
                     try (Statement helperStmt = helperConn.createStatement()) {
-                        try (ResultSet rs = helperStmt.executeQuery("select count(*) from \"PostgreSQL Dummies\" where key=" + key)) {
+                        try (ResultSet rs = helperStmt.executeQuery("select count(*) from \"" + PG_DUMMY_TABLE + "\" where key=" + key)) {
                             if (rs.next()) {
                                 rs.getInt(1); // to make sure read is executed in the DB
                             }
@@ -295,7 +300,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                 }
 
                 try (Statement stmt = createStatement()) {
-                    int affected = stmt.executeUpdate("insert into \"PostgreSQL Dummies\" (key, value) values (" + key + "," + value + ") on conflict on constraint \"PostgreSQL Dummies_pk\" do update set value=" + value + ", updated_at=current_timestamp");
+                    int affected = stmt.executeUpdate("insert into \"" + PG_DUMMY_TABLE + "\" (key, value) values (" + key + "," + value + ") on conflict (key) do update set value=" + value + ", updated_at=current_timestamp");
                     if (affected != 1) {
                         throw new RuntimeException(String.format("PostgreSQL dummy write affected %d row(s), which should be 1 instead", affected));
                     }

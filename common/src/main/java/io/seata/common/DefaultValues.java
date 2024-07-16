@@ -309,4 +309,8 @@ public interface DefaultValues {
     String DRUID_LOCATION = "lib/sqlparser/druid.jar";
 
     int DEFAULT_SONATA_DUMMY_TABLE_SIZE = 10000;
+
+    String DEFAULT_SONATA_MYSQL_DUMMY_TABLE = "mysql_dummy";
+
+    String DEFAULT_SONATA_PG_DUMMY_TABLE = "pg_dummy";
 }
