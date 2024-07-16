@@ -63,7 +63,7 @@
 
     <properties>
         <!-- seata version -->
-        <revision>2.0.0-SONATA_1</revision>
+        <revision>2.0.0-SONATA_2</revision>
 
         <!-- Compiler settings properties -->
         <java.version>1.8</java.version>
