@@ -185,13 +185,18 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         Integer helperTxnId = resource.getHelperTxnId(xaXid);
 
         if (helperTxnId == null) {
-            LOGGER.warn("Helper txn ID not found when trying to terminate xid {}", xaXid);
+            // Possible if both coordinator and participant both detect timeout and initiate rollback
+            LOGGER.warn(
+                    "Helper txn ID of global txn branch ({}) not found while terminating",
+                    xaXid);
         } else {
             try (Connection helperConn = resource.getPgHelperConnection();
                  Statement helperStmt = helperConn.createStatement()) {
                 int ret = helperStmt.executeUpdate("rollback prepared '" + helperTxnId + "'");
                 if (ret != 0) {
-                    throw new RuntimeException(String.format("PostgreSQL txn rollback returned %d, which should be 0 instead", ret));
+                    throw new RuntimeException(String.format(
+                            "PostgreSQL txn rollback returned %d, which should be 0 instead",
+                            ret));
                 }
             } catch (SQLException e) {
                 throw new RuntimeException(e);
@@ -271,10 +276,14 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                     int affected = 0;
                     // Note: affected=1 for insert; =2 for update; =0 for update but value unchanged
                     while (affected == 0) {
-                        affected = stmt.executeUpdate("insert into `" + MYSQL_DUMMY_TABLE + "` (`key`, value) values (" + key + "," + value + ") on duplicate key update value=" + value + ", updated_at=now()");
+                        affected = stmt.executeUpdate(
+                                "insert into `" + MYSQL_DUMMY_TABLE + "` (`key`, value) values (" + key + "," + value +
+                                        ") on duplicate key update value=" + value + ", updated_at=now()");
                         retry++;
                         if (retry > 5) {
-                            LOGGER.warn("MySQL random dummy writes generated conflict with existing rows in {} consecutive attempts! This is super unlikely to occur, please investigate.", retry);
+                            LOGGER.warn(
+                                    "MySQL random dummy writes generated conflict with existing rows in {} consecutive attempts! This is super unlikely to occur, please investigate.",
+                                    retry);
                         }
                     }
                 }
@@ -292,7 +301,8 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                     helperConn.setAutoCommit(false);
 
                     try (Statement helperStmt = helperConn.createStatement()) {
-                        try (ResultSet rs = helperStmt.executeQuery("select count(*) from \"" + PG_DUMMY_TABLE + "\" where key=" + key)) {
+                        try (ResultSet rs = helperStmt.executeQuery(
+                                "select count(*) from \"" + PG_DUMMY_TABLE + "\" where key=" + key)) {
                             if (rs.next()) {
                                 rs.getInt(1); // to make sure read is executed in the DB
                             }
@@ -300,7 +310,9 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
 
                         int ret = helperStmt.executeUpdate("prepare transaction '" + helperTxnId + "'");
                         if (ret != 0) {
-                            throw new RuntimeException(String.format("PostgreSQL txn prepare returned %d, which should be 0 instead", ret));
+                            throw new RuntimeException(String.format(
+                                    "PostgreSQL txn prepare returned %d, which should be 0 instead",
+                                    ret));
                         }
                     }
                 }
@@ -308,7 +320,9 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                 try (Statement stmt = createStatement()) {
                     int affected = stmt.executeUpdate("insert into \"" + PG_DUMMY_TABLE + "\" (key, value) values (" + key + "," + value + ") on conflict (key) do update set value=" + value + ", updated_at=current_timestamp");
                     if (affected != 1) {
-                        throw new RuntimeException(String.format("PostgreSQL dummy write affected %d row(s), which should be 1 instead", affected));
+                        throw new RuntimeException(String.format(
+                                "PostgreSQL dummy write affected %d row(s), which should be 1 instead",
+                                affected));
                     }
                 }
             }

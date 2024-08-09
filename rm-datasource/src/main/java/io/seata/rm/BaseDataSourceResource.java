@@ -248,9 +248,8 @@ public abstract class BaseDataSourceResource<T extends Holdable> implements Seat
         if (helperTxnIds.add(helperTxnId)) {
             Integer prev = xidHelperTxnIdMapping.putIfAbsent(xid, helperTxnId);
             if (prev != null) {
-                throw new RuntimeException(
-                        String.format("A helper txn ID (%d) is already associated with global txn %s, when trying to save another helper txn ID (%d)",
-                                prev, xid, helperTxnId));
+                helperTxnIds.remove(helperTxnId);
+                throw new RuntimeException(String.format("Global txn branch (%s) already associated with helper txn ID (%d)", xid, prev));
             }
             return true;
         }
@@ -261,13 +260,12 @@ public abstract class BaseDataSourceResource<T extends Holdable> implements Seat
     public void forgetHelperTxnId(XAXid xid) {
         Integer prev = xidHelperTxnIdMapping.remove(xid);
         if (prev == null) {
-            throw new RuntimeException(
-                    String.format("Helper txn ID not found during forgetting global txn %s", xid));
+            throw new RuntimeException(String.format("Helper txn ID of global txn branch (%s) not found while forgetting", xid));
         }
 
         boolean recorded = helperTxnIds.remove(prev);
         if (!recorded) {
-            throw new RuntimeException(String.format("A helper txn ID (%d) not found in the ID set when forgetting", prev));
+            throw new RuntimeException(String.format("Helper txn ID (%d) mapped to global txn branch (%s) not found in helper txn id set", prev, xid));
         }
     }
 }
