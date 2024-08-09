@@ -333,6 +333,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                                 "insert into `" + MYSQL_DUMMY_TABLE + "` (`key`, value) values (" + key + "," + value +
                                         ") on duplicate key update value=" + value + ", updated_at=now()");
                         retry++;
+                        // TODO: make "5" configurable
                         if (retry > 5) {
                             LOGGER.warn(
                                     "MySQL random dummy writes generated conflict with existing rows in {} consecutive attempts! This is super unlikely to occur, please investigate.",
