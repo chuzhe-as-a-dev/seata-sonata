@@ -80,6 +80,12 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
 
     private boolean shouldBeHeld = false;
 
+    static class BranchAlreadyTerminatedException extends SQLException {
+        public BranchAlreadyTerminatedException(String msg) {
+            super(msg);
+        }
+    }
+
     /**
      * Constructor of Connection Proxy for XA mode.
      *
@@ -308,9 +314,19 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
             }
 
             // XA End: Success
-            end(XAResource.TMSUCCESS);
             long now = System.currentTimeMillis();
-            checkTimeout(now);
+            try {
+                end(XAResource.TMSUCCESS);
+                checkTimeout(now);
+            } catch (BranchAlreadyTerminatedException e) {
+                // This happens when: branch is ended and yet-to-prepare & TM tries to abort branch but finds no XID
+                // (because it's not prepared). We suppress it and continue to prepare this branch because TM will retry
+                // rollback.
+                // Alternative, we might want to report branch failure, but for unknown reason, this report seems to
+                // have low priority at TM compared with rollback retry, so this branch (and the global txn) cannot make
+                // progress.
+                LOGGER.warn(e.getMessage());
+            }
             setPrepareTime(now);
             xaResource.prepare(xaBranchXid);
         } catch (XAException xe) {
@@ -455,7 +471,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         BranchStatus branchStatus = BaseDataSourceResource.getBranchStatus(xaBranchXid);
         if (branchStatus != null) {
             releaseIfNecessary();
-            throw new SQLException("failed xa branch " + xid
+            throw new BranchAlreadyTerminatedException("failed xa branch " + xaBranchXid
                     + " the global transaction has finish, branch status: " + branchStatus.getCode());
         }
     }
