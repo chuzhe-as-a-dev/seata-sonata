@@ -148,6 +148,7 @@ public class ResourceManagerXA extends AbstractDataSourceCacheResourceManager {
                             }
                         }
                     } finally {
+                        LOGGER.info("Setting branch status cache for {}", xaBranchXid);
                         BaseDataSourceResource.setBranchStatus(xaBranchXid.toString(),
                                 committed ? BranchStatus.PhaseTwo_Committed : BranchStatus.PhaseTwo_Rollbacked);
                     }
