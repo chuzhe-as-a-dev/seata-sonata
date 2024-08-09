@@ -19,6 +19,9 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.ThreadLocalRandom;
 import javax.sql.PooledConnection;
 import javax.sql.XAConnection;
@@ -79,6 +82,9 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
     private static final Integer TIMEOUT = Math.max(BRANCH_EXECUTION_TIMEOUT, DefaultValues.DEFAULT_GLOBAL_TRANSACTION_TIMEOUT);
 
     private boolean shouldBeHeld = false;
+
+    private static ConcurrentSkipListSet<Integer> activeDummyKeys = new ConcurrentSkipListSet<>();
+    private static ConcurrentMap<XAXid, Integer> activeDummyKeyMapping = new ConcurrentHashMap<>();
 
     static class BranchAlreadyTerminatedException extends SQLException {
         public BranchAlreadyTerminatedException(String msg) {
@@ -146,6 +152,9 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         }
 
         xaResource.commit(xaXid, false);
+
+        forgetDummyKey(xaXid);
+
         releaseIfNecessary();
     }
 
@@ -164,6 +173,8 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         }
 
         xaRollback(xaXid);
+
+        forgetDummyKey(xaXid);
     }
 
     /**
@@ -172,11 +183,14 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
      * @throws XAException XAException
      */
     public void xaRollback(XAXid xaXid) throws XAException {
-        xaResource.rollback(xaXid);
-
+        // additional CC for commit ordering.
         if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
             rollbackHelperTxn(xaXid);
         }
+
+        xaResource.rollback(xaXid);
+
+        forgetDummyKey(xaXid);
 
         releaseIfNecessary();
     }
@@ -203,6 +217,25 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
             } finally {
                 resource.forgetHelperTxnId(xaXid);  // forget after actually rolling back!
             }
+        }
+    }
+
+    private void forgetDummyKey(XAXid xid) {
+        Integer prev = activeDummyKeyMapping.remove(xid);
+        if (prev == null) {
+            // Possible if both coordinator and participant both detect timeout and initiate rollback
+            LOGGER.warn(
+                    "Dummy key of global txn branch ({}) not found while forgetting",
+                    xid);
+            return;
+        }
+
+        boolean recorded = activeDummyKeys.remove(prev);
+        if (!recorded) {
+            throw new RuntimeException(String.format(
+                    "Dummy key (%d) mapped to global txn branch (%s) not found in active dummy key set",
+                    prev,
+                    xid));
         }
     }
 
@@ -265,11 +298,31 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         if (!xaActive || this.xaBranchXid == null) {
             throw new SQLException("should NOT commit on an inactive session", SQLSTATE_XA_NOT_END);
         }
+
+        /*
+          additional CC for commit ordering.
+         */
+
+        // Get a unique dummy key (to avoid blocking at dummy writes) and a random dummy value
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        int key;
+        while (true) {
+            key = Math.floorMod(random.nextInt(), DUMMY_TABLE_SIZE);
+            if (activeDummyKeys.add(key)) {
+                Integer prev = activeDummyKeyMapping.putIfAbsent(xaBranchXid, key);
+                if (prev != null) {
+                    activeDummyKeys.remove(key);
+                    throw new RuntimeException(
+                            String.format("Global txn branch (%s) already associated with dummy key (%d)",
+                                    xaBranchXid,
+                                    prev));
+                }
+                break;
+            }
+        }
+        int value = random.nextInt();
+
         try {
-            // additional CC for commit ordering.
-            ThreadLocalRandom random = ThreadLocalRandom.current();
-            int key = Math.floorMod(random.nextInt(), DUMMY_TABLE_SIZE);
-            int value = random.nextInt();
             if (DBType.MYSQL.name().equalsIgnoreCase(resource.getDbType())) {
                 try (Statement stmt = createStatement()) {
                     int retry = 0;
@@ -346,9 +399,15 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         } catch (XAException xe) {
             // Branch Report to TC: Failed
             reportStatusToTC(BranchStatus.PhaseOne_Failed);
+            activeDummyKeys.remove(key);
+            activeDummyKeyMapping.remove(xaBranchXid);
             throw new SQLException(
                 "Failed to end(TMSUCCESS)/prepare xa branch on " + xid + "-" + xaBranchXid.getBranchId() + " since " + xe
                     .getMessage(), xe);
+        } catch (Exception e) {
+            activeDummyKeys.remove(key);
+            activeDummyKeyMapping.remove(xaBranchXid);
+            throw e;
         } finally {
             cleanXABranchContext();
         }
