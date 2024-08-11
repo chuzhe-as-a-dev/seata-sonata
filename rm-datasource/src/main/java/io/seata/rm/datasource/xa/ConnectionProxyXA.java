@@ -372,7 +372,24 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                 }
 
                 try (Statement stmt = createStatement()) {
-                    int affected = stmt.executeUpdate("insert into \"" + PG_DUMMY_TABLE + "\" (key, value) values (" + key + "," + value + ") on conflict (key) do update set value=" + value + ", updated_at=current_timestamp");
+                    int affected;
+                    try {
+                        affected = stmt.executeUpdate(
+                                "insert into \"" + PG_DUMMY_TABLE + "\" (key, value) values (" + key + "," + value +
+                                        ") on conflict (key) do update set value=" + value +
+                                        ", updated_at=current_timestamp");
+                    } catch (SQLException e) {
+                        if ("40001".equals(e.getSQLState())) {
+                            reportStatusToTC(BranchStatus.PhaseOne_Failed);
+                            throw new SQLException("Failed to end(TMSUCCESS)/prepare xa branch on " + xid + "-" +
+                                    xaBranchXid.getBranchId() + " due to PostgreSQL dummy write failure (" +
+                                    e.getMessage(), e);
+                        } else {
+                            throw new RuntimeException(String.format(
+                                    "PostgreSQL dummy write failed, with unexpected SQLSTATE %s",
+                                    e.getSQLState()));
+                        }
+                    }
                     if (affected != 1) {
                         throw new RuntimeException(String.format(
                                 "PostgreSQL dummy write affected %d row(s), which should be 1 instead",
