@@ -166,15 +166,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
      */
     public synchronized void xaRollback(String xid, long branchId, String applicationData) throws XAException {
         XAXid xaXid = XAXidBuilder.build(xid, branchId);
-
-        // additional CC for commit ordering.
-        if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
-            rollbackHelperTxn(xaXid);
-        }
-
         xaRollback(xaXid);
-
-        forgetDummyKey(xaXid);
     }
 
     /**
