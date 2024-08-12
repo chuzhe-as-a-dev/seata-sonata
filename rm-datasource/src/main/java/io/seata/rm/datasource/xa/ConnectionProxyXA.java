@@ -187,7 +187,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         releaseIfNecessary();
     }
 
-    private void rollbackHelperTxn(XAXid xaXid) {
+    private void rollbackHelperTxn(XAXid xaXid) throws XAException {
         Integer helperTxnId = resource.getHelperTxnId(xaXid);
 
         if (helperTxnId == null) {
@@ -205,10 +205,21 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                             ret));
                 }
             } catch (SQLException e) {
-                throw new RuntimeException(e);
-            } finally {
+                if ("42704".equals(e.getSQLState())) {
+                    LOGGER.warn("Helper txn ({}) not prepared", helperTxnId);
+                    // This is caused by TM actively rolling back the branch while the branch is preparing. We return an
+                    // XAException to notify TM to try again later.
+                    XAException xe = new XAException("Helper txn (" + helperTxnId + ") not yet prepared, try again");
+                    xe.errorCode = XAException.XA_RETRY;
+                    throw xe;
+                }
+
+                LOGGER.error("Unexpected SQLException: " + e.getMessage());
                 resource.forgetHelperTxnId(xaXid);  // forget after actually rolling back!
+                throw new RuntimeException(e);
             }
+
+            resource.forgetHelperTxnId(xaXid);  // forget after actually rolling back!
         }
     }
 
@@ -372,15 +383,11 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                                         ", updated_at=current_timestamp");
                     } catch (SQLException e) {
                         if ("40001".equals(e.getSQLState())) {
-                            reportStatusToTC(BranchStatus.PhaseOne_Failed);
-                            throw new SQLException("Failed to end(TMSUCCESS)/prepare xa branch on " + xid + "-" +
-                                    xaBranchXid.getBranchId() + " due to PostgreSQL dummy write failure (" +
-                                    e.getMessage(), e);
-                        } else {
-                            throw new RuntimeException(String.format(
-                                    "PostgreSQL dummy write failed, with unexpected SQLSTATE %s",
-                                    e.getSQLState()));
+                            throw new SonataPgDummyWriteException(
+                                    "PostgreSQL dummy write of global txn branch (" + xaBranchXid +
+                                            ") failed due to serialization failure", e);
                         }
+                        throw e;
                     }
                     if (affected != 1) {
                         throw new RuntimeException(String.format(
@@ -406,18 +413,22 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
             }
             setPrepareTime(now);
             xaResource.prepare(xaBranchXid);
-        } catch (XAException xe) {
+        } catch (XAException | SonataPgDummyWriteException xe) {
+            if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
+                try {
+                    rollbackHelperTxn(xaBranchXid);
+                } catch (XAException ignored) {
+                    // On the RM side, a missing prepared helper txn is only caused by TM-initiated rollback. No action
+                    // needed.
+                }
+            }
+            forgetDummyKey(xaBranchXid);
+
             // Branch Report to TC: Failed
             reportStatusToTC(BranchStatus.PhaseOne_Failed);
-            activeDummyKeys.remove(key);
-            activeDummyKeyMapping.remove(xaBranchXid);
             throw new SQLException(
                 "Failed to end(TMSUCCESS)/prepare xa branch on " + xid + "-" + xaBranchXid.getBranchId() + " since " + xe
                     .getMessage(), xe);
-        } catch (Exception e) {
-            activeDummyKeys.remove(key);
-            activeDummyKeyMapping.remove(xaBranchXid);
-            throw e;
         } finally {
             cleanXABranchContext();
         }
