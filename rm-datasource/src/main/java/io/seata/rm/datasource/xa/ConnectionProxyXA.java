@@ -315,6 +315,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                 Integer prev = activeDummyKeyMapping.putIfAbsent(xaBranchXid, key);
                 if (prev != null) {
                     activeDummyKeys.remove(key);
+                    // We don't know why this would happen (though programmatically possible) so we do not handle it.
                     throw new RuntimeException(
                             String.format("Global txn branch (%s) already associated with dummy key (%d)",
                                     xaBranchXid,
@@ -325,6 +326,8 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         }
         int value = random.nextInt();
 
+        // For MySQL, we add a dummy write; for PostgreSQL, we add a helper txn + a dummy write. Then, original prepare
+        // logic resumes.
         try {
             if (DBType.MYSQL.name().equalsIgnoreCase(resource.getDbType())) {
                 try (Statement stmt = createStatement()) {
@@ -367,6 +370,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
 
                         int ret = helperStmt.executeUpdate("prepare transaction '" + helperTxnId + "'");
                         if (ret != 0) {
+                            // We don't know why this would happen (though programmatically possible) so we do not handle it.
                             throw new RuntimeException(String.format(
                                     "PostgreSQL txn prepare returned %d, which should be 0 instead",
                                     ret));
@@ -387,9 +391,12 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                                     "PostgreSQL dummy write of global txn branch (" + xaBranchXid +
                                             ") failed due to serialization failure", e);
                         }
+
+                        LOGGER.error("Unexpected SQLException: " + e.getMessage());
                         throw e;
                     }
                     if (affected != 1) {
+                        // We don't know why this would happen (though programmatically possible) so we do not handle it.
                         throw new RuntimeException(String.format(
                                 "PostgreSQL dummy write affected %d row(s), which should be 1 instead",
                                 affected));
