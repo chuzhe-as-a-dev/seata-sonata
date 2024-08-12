@@ -191,10 +191,8 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         Integer helperTxnId = resource.getHelperTxnId(xaXid);
 
         if (helperTxnId == null) {
-            // Possible if both coordinator and participant both detect timeout and initiate rollback
-            LOGGER.warn(
-                    "Helper txn ID of global txn branch ({}) not found while terminating",
-                    xaXid);
+            // Possible if TM initiated a rollback, and RM is yet to prepare the branch
+            LOGGER.trace("Helper txn ID of global txn branch ({}) not found", xaXid);
         } else {
             try (Connection helperConn = resource.getPgHelperConnection();
                  Statement helperStmt = helperConn.createStatement()) {
@@ -226,10 +224,8 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
     private void forgetDummyKey(XAXid xid) {
         Integer prev = activeDummyKeyMapping.remove(xid);
         if (prev == null) {
-            // Possible if both coordinator and participant both detect timeout and initiate rollback
-            LOGGER.warn(
-                    "Dummy key of global txn branch ({}) not found while forgetting",
-                    xid);
+            // Possible if TM initiated a rollback, and RM is yet to prepare the branch
+            LOGGER.trace("Dummy key of global txn branch ({}) not found", xid);
             return;
         }
 
