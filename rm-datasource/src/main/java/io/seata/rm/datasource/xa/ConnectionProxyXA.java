@@ -83,12 +83,19 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
 
     private boolean shouldBeHeld = false;
 
-    private static ConcurrentSkipListSet<Integer> activeDummyKeys = new ConcurrentSkipListSet<>();
-    private static ConcurrentMap<XAXid, Integer> activeDummyKeyMapping = new ConcurrentHashMap<>();
+    private static final ConcurrentSkipListSet<Integer> activeDummyKeys = new ConcurrentSkipListSet<>();
+    private static final ConcurrentMap<XAXid, Integer> activeDummyKeyMapping = new ConcurrentHashMap<>();
 
     static class BranchAlreadyTerminatedException extends SQLException {
         public BranchAlreadyTerminatedException(String msg) {
             super(msg);
+        }
+    }
+
+    static public class SonataPgDummyWriteException extends Exception {
+
+        public SonataPgDummyWriteException(String msg, Exception e) {
+            super(msg, e);
         }
     }
 
