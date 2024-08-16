@@ -83,8 +83,8 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
 
     private boolean shouldBeHeld = false;
 
-    private static final ConcurrentSkipListSet<Integer> activeDummyKeys = new ConcurrentSkipListSet<>();
-    private static final ConcurrentMap<XAXid, Integer> activeDummyKeyMapping = new ConcurrentHashMap<>();
+    private static final ConcurrentSkipListSet<Integer> ACTIVE_DUMMY_KEYS = new ConcurrentSkipListSet<>();
+    private static final ConcurrentMap<XAXid, Integer> ACTIVE_DUMMY_KEY_MAPPING = new ConcurrentHashMap<>();
 
     static class BranchAlreadyTerminatedException extends SQLException {
         public BranchAlreadyTerminatedException(String msg) {
@@ -184,59 +184,78 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
     public void xaRollback(XAXid xaXid) throws XAException {
         // additional CC for commit ordering.
         if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
-            rollbackHelperTxn(xaXid);
-        }
+            boolean helperRolledBack = rollbackHelperTxn(xaXid);
 
-        xaResource.rollback(xaXid);
+            xaResource.rollback(xaXid);
+
+            if (!helperRolledBack) {
+                // If we check helper txn ID earlier than RM saving the ID, and rolling back after RM preparing the
+                // branch, then the helper txn would be dangling. Since at this point we've successfully rolled back the
+                // branch, the helper txn must have ID saved (if there is any) and prepared, so we try again.
+                //
+                // Note that, the 2nd try does not always roll back a helper txn. E.g., branch rollback caused by user
+                // exceptions, branch prepare is not called at all and there is no helper txn to roll back.
+
+                rollbackHelperTxn(xaXid);
+            }
+        } else {
+            xaResource.rollback(xaXid);
+        }
 
         forgetDummyKey(xaXid);
 
         releaseIfNecessary();
     }
 
-    private void rollbackHelperTxn(XAXid xaXid) throws XAException {
+    private boolean rollbackHelperTxn(XAXid xaXid) throws XAException {
         Integer helperTxnId = resource.getHelperTxnId(xaXid);
 
         if (helperTxnId == null) {
             // Possible if TM initiated a rollback, and RM is yet to prepare the branch
-            LOGGER.trace("Helper txn ID of global txn branch ({}) not found", xaXid);
-        } else {
-            try (Connection helperConn = resource.getPgHelperConnection();
-                 Statement helperStmt = helperConn.createStatement()) {
-                int ret = helperStmt.executeUpdate("rollback prepared '" + helperTxnId + "'");
-                if (ret != 0) {
-                    throw new RuntimeException(String.format(
-                            "PostgreSQL txn rollback returned %d, which should be 0 instead",
-                            ret));
-                }
-            } catch (SQLException e) {
-                if ("42704".equals(e.getSQLState())) {
-                    LOGGER.warn("Helper txn ({}) not prepared", helperTxnId);
-                    // This is caused by TM actively rolling back the branch while the branch is preparing. We return an
-                    // XAException to notify TM to try again later.
-                    XAException xe = new XAException("Helper txn (" + helperTxnId + ") not yet prepared, try again");
-                    xe.errorCode = XAException.XA_RETRY;
-                    throw xe;
-                }
+            return false;
+        }
 
-                LOGGER.error("Unexpected SQLException: " + e.getMessage());
-                resource.forgetHelperTxnId(xaXid);  // forget after actually rolling back!
-                throw new RuntimeException(e);
+        // Might be called during prepare; need to set autocommit
+        try {
+            originalConnection.setAutoCommit(true);
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+
+        try (Statement stmt = originalConnection.createStatement()) {  // do not use wrapped xa stmt
+            int ret = stmt.executeUpdate("rollback prepared '" + helperTxnId + "'");
+            if (ret != 0) {
+                throw new RuntimeException(String.format(
+                        "PostgreSQL txn rollback returned %d, which should be 0 instead",
+                        ret));
+            }
+        } catch (SQLException e) {
+            if ("42704".equals(e.getSQLState())) {
+                LOGGER.warn("Helper txn ({}) not prepared", helperTxnId);
+                // This is caused by TM actively rolling back the branch while the branch is preparing. We return an
+                // XAException to notify TM to try again later.
+                XAException xe = new XAException("Helper txn (" + helperTxnId + ") not yet prepared, try again");
+                xe.errorCode = XAException.XA_RETRY;
+                throw xe;
             }
 
+            LOGGER.error("Unexpected SQLException while rolling back helper txn: {}", e.getMessage());
             resource.forgetHelperTxnId(xaXid);  // forget after actually rolling back!
+            throw new RuntimeException(e);
         }
+
+        resource.forgetHelperTxnId(xaXid);  // forget after actually rolling back!
+        return true;
     }
 
     private void forgetDummyKey(XAXid xid) {
-        Integer prev = activeDummyKeyMapping.remove(xid);
+        Integer prev = ACTIVE_DUMMY_KEY_MAPPING.remove(xid);
         if (prev == null) {
             // Possible if TM initiated a rollback, and RM is yet to prepare the branch
-            LOGGER.trace("Dummy key of global txn branch ({}) not found", xid);
             return;
         }
 
-        boolean recorded = activeDummyKeys.remove(prev);
+        boolean recorded = ACTIVE_DUMMY_KEYS.remove(prev);
         if (!recorded) {
             throw new RuntimeException(String.format(
                     "Dummy key (%d) mapped to global txn branch (%s) not found in active dummy key set",
@@ -314,10 +333,10 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         int key;
         while (true) {
             key = Math.floorMod(random.nextInt(), DUMMY_TABLE_SIZE);
-            if (activeDummyKeys.add(key)) {
-                Integer prev = activeDummyKeyMapping.putIfAbsent(xaBranchXid, key);
+            if (ACTIVE_DUMMY_KEYS.add(key)) {
+                Integer prev = ACTIVE_DUMMY_KEY_MAPPING.putIfAbsent(xaBranchXid, key);
                 if (prev != null) {
-                    activeDummyKeys.remove(key);
+                    ACTIVE_DUMMY_KEYS.remove(key);
                     // We don't know why this would happen (though programmatically possible) so we do not handle it.
                     throw new RuntimeException(
                             String.format("Global txn branch (%s) already associated with dummy key (%d)",
@@ -395,7 +414,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                                             ") failed due to serialization failure", e);
                         }
 
-                        LOGGER.error("Unexpected SQLException: " + e.getMessage());
+                        LOGGER.error("Unexpected SQLException while PG dummy write: " + e.getMessage());
                         throw e;
                     }
                     if (affected != 1) {
@@ -426,6 +445,9 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         } catch (XAException | SonataPgDummyWriteException xe) {
             if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
                 try {
+                    // Though the outer txn manager (e.g., Spring) would roll back after catching later exception, we
+                    // proactively roll back to allow the rollbackHelperTxn() routine to reuse the underlying txn.
+                    originalConnection.rollback();
                     rollbackHelperTxn(xaBranchXid);
                 } catch (XAException ignored) {
                     // On the RM side, a missing prepared helper txn is only caused by TM-initiated rollback. No action
