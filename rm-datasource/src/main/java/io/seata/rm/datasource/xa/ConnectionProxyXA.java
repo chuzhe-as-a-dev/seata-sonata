@@ -39,6 +39,7 @@ import io.seata.rm.BaseDataSourceResource;
 import io.seata.rm.DefaultResourceManager;
 import io.seata.rm.datasource.util.SeataXAResource;
 import io.seata.sqlparser.util.JdbcConstants;
+import org.postgresql.jdbc.PgConnection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -213,13 +214,6 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         if (helperTxnId == null) {
             // Possible if TM initiated a rollback, and RM is yet to prepare the branch
             return false;
-        }
-
-        // Might be called during prepare; need to set autocommit
-        try {
-            originalConnection.setAutoCommit(true);
-        } catch (SQLException e) {
-            throw new RuntimeException(e);
         }
 
         try (Statement stmt = originalConnection.createStatement()) {  // do not use wrapped xa stmt
@@ -444,10 +438,11 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
             xaResource.prepare(xaBranchXid);
         } catch (XAException | SonataPgDummyWriteException xe) {
             if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
+                PgConnection pgConn = originalConnection.unwrap(PgConnection.class);
+                pgConn.rollback();
+                pgConn.setAutoCommit(true);  // to be consistent with originalConnection
+
                 try {
-                    // Though the outer txn manager (e.g., Spring) would roll back after catching later exception, we
-                    // proactively roll back to allow the rollbackHelperTxn() routine to reuse the underlying txn.
-                    originalConnection.rollback();
                     rollbackHelperTxn(xaBranchXid);
                 } catch (XAException ignored) {
                     // On the RM side, a missing prepared helper txn is only caused by TM-initiated rollback. No action
