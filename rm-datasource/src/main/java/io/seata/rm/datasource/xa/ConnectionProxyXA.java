@@ -353,7 +353,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                     while (affected == 0) {
                         affected = stmt.executeUpdate(
                                 "insert into `" + MYSQL_DUMMY_TABLE + "` (`key`, value) values (" + key + "," + value +
-                                        ") on duplicate key update value=" + value + ", updated_at=now()");
+                                        ") on duplicate key update value=" + value);
                         retry++;
                         // TODO: make "5" configurable
                         if (retry > 5) {
@@ -399,8 +399,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                     try {
                         affected = stmt.executeUpdate(
                                 "insert into \"" + PG_DUMMY_TABLE + "\" (key, value) values (" + key + "," + value +
-                                        ") on conflict (key) do update set value=" + value +
-                                        ", updated_at=current_timestamp");
+                                        ") on conflict (key) do update set value=" + value);
                     } catch (SQLException e) {
                         if ("40001".equals(e.getSQLState())) {
                             throw new SonataPgDummyWriteException(
