@@ -984,7 +984,11 @@ public interface ConfigurationKeys {
 
     String SONATA_DUMMY_TABLE_SIZE = "sonataDummyTableSize";
 
+    String SONATA_MYSQL_UPDATE_RETRY_LIMIT = "sonataMysqlUpdateRetryLimit";
+
     String SONATA_MYSQL_DUMMY_TABLE = "sonataMysqlDummyTable";
 
     String SONATA_PG_DUMMY_TABLE = "sonataPgDummyTable";
+
+    String SONATA_PG_HELPER_BATCH_SIZE = "sonataPgHelperBatchSize";
 }

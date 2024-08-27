@@ -310,7 +310,11 @@ public interface DefaultValues {
 
     int DEFAULT_SONATA_DUMMY_TABLE_SIZE = 10000;
 
+    int DEFAULT_SONATA_MYSQL_UPDATE_RETRY_LIMIT = 5;
+
     String DEFAULT_SONATA_MYSQL_DUMMY_TABLE = "mysql_dummy";
 
     String DEFAULT_SONATA_PG_DUMMY_TABLE = "pg_dummy";
+
+    int DEFAULT_SONATA_PG_HELPER_BATCH_SIZE = 100;
 }

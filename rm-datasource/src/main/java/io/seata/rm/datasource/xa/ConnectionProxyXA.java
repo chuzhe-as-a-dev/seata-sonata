@@ -19,10 +19,12 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.ConcurrentSkipListSet;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.PooledConnection;
 import javax.sql.XAConnection;
 import javax.transaction.xa.XAException;
@@ -39,6 +41,7 @@ import io.seata.rm.BaseDataSourceResource;
 import io.seata.rm.DefaultResourceManager;
 import io.seata.rm.datasource.util.SeataXAResource;
 import io.seata.sqlparser.util.JdbcConstants;
+import org.apache.commons.lang3.tuple.Pair;
 import org.postgresql.jdbc.PgConnection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,11 +63,26 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
     private static final int DUMMY_TABLE_SIZE = ConfigurationFactory.getInstance().getInt(SONATA_DUMMY_TABLE_SIZE,
             DefaultValues.DEFAULT_SONATA_DUMMY_TABLE_SIZE);
 
+    private static final int MYSQL_UPDATE_RETRY_LIMIT = ConfigurationFactory.getInstance().getInt(SONATA_MYSQL_UPDATE_RETRY_LIMIT,
+            DefaultValues.DEFAULT_SONATA_MYSQL_UPDATE_RETRY_LIMIT);
+
     private static final String MYSQL_DUMMY_TABLE = ConfigurationFactory.getInstance().getConfig(SONATA_MYSQL_DUMMY_TABLE,
             DefaultValues.DEFAULT_SONATA_MYSQL_DUMMY_TABLE);
 
     private static final String PG_DUMMY_TABLE = ConfigurationFactory.getInstance().getConfig(SONATA_PG_DUMMY_TABLE,
             DefaultValues.DEFAULT_SONATA_PG_DUMMY_TABLE);
+
+    private static final int PG_HELPER_BATCH_SIZE = ConfigurationFactory.getInstance().getInt(SONATA_PG_HELPER_BATCH_SIZE,
+            DefaultValues.DEFAULT_SONATA_PG_HELPER_BATCH_SIZE);
+
+    private static final ConcurrentSkipListSet<Integer> MYSQL_ACTIVE_DUMMY_KEYS = new ConcurrentSkipListSet<>();
+    private static final ConcurrentMap<XAXid, Integer> MYSQL_XID_TO_DUMMY_KEY = new ConcurrentHashMap<>();
+
+    private static final ConcurrentLinkedQueue<Pair<Integer, Integer>> PG_RESERVED_DUMMY_KEYS_AND_HELPER_IDS = new ConcurrentLinkedQueue<>();
+    private static final ConcurrentSkipListSet<Integer> PG_ACTIVE_DUMMY_KEYS = new ConcurrentSkipListSet<>();
+    private static final ConcurrentMap<XAXid, Integer> PG_XID_TO_DUMMY_KEY = new ConcurrentHashMap<>();
+    private static final ConcurrentMap<XAXid, Integer> PG_XID_TO_HELPER_ID = new ConcurrentHashMap<>();
+    private static final ConcurrentMap<Integer, AtomicInteger> PG_HELPER_ID_REF_COUNT = new ConcurrentHashMap<>();
 
     private volatile boolean currentAutoCommitStatus = true;
 
@@ -84,8 +102,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
 
     private boolean shouldBeHeld = false;
 
-    private static final ConcurrentSkipListSet<Integer> ACTIVE_DUMMY_KEYS = new ConcurrentSkipListSet<>();
-    private static final ConcurrentMap<XAXid, Integer> ACTIVE_DUMMY_KEY_MAPPING = new ConcurrentHashMap<>();
+
 
     static class BranchAlreadyTerminatedException extends SQLException {
         public BranchAlreadyTerminatedException(String msg) {
@@ -156,12 +173,16 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
 
         // additional CC for commit ordering.
         if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
-            rollbackHelperTxn(xaXid);
+            releaseHelperTxn(xaXid);
         }
 
         xaResource.commit(xaXid, false);
 
-        forgetDummyKey(xaXid);
+        if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
+            forgetPgDummyKey(xaXid);
+        } else {
+            forgetMysqlDummyKey(xaXid);
+        }
 
         releaseIfNecessary();
     }
@@ -185,11 +206,11 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
     public void xaRollback(XAXid xaXid) throws XAException {
         // additional CC for commit ordering.
         if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
-            boolean helperRolledBack = rollbackHelperTxn(xaXid);
+            boolean helperReleased = releaseHelperTxn(xaXid);
 
             xaResource.rollback(xaXid);
 
-            if (!helperRolledBack) {
+            if (!helperReleased) {
                 // If we check helper txn ID earlier than RM saving the ID, and rolling back after RM preparing the
                 // branch, then the helper txn would be dangling. Since at this point we've successfully rolled back the
                 // branch, the helper txn must have ID saved (if there is any) and prepared, so we try again.
@@ -197,59 +218,62 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                 // Note that, the 2nd try does not always roll back a helper txn. E.g., branch rollback caused by user
                 // exceptions, branch prepare is not called at all and there is no helper txn to roll back.
 
-                rollbackHelperTxn(xaXid);
+                releaseHelperTxn(xaXid);
             }
+            forgetPgDummyKey(xaXid);
         } else {
             xaResource.rollback(xaXid);
+            forgetMysqlDummyKey(xaXid);
         }
-
-        forgetDummyKey(xaXid);
 
         releaseIfNecessary();
     }
 
-    private boolean rollbackHelperTxn(XAXid xaXid) throws XAException {
-        Integer helperTxnId = resource.getHelperTxnId(xaXid);
+    private boolean releaseHelperTxn(XAXid xid) throws XAException {
+        Integer helperTxnId = PG_XID_TO_HELPER_ID.remove(xid);
 
         if (helperTxnId == null) {
             // Possible if TM initiated a rollback, and RM is yet to prepare the branch
             return false;
         }
 
-        try (Statement stmt = originalConnection.createStatement()) {  // do not use wrapped xa stmt
-            int ret = stmt.executeUpdate("rollback prepared '" + helperTxnId + "'");
-            if (ret != 0) {
-                throw new RuntimeException(String.format(
-                        "PostgreSQL txn rollback returned %d, which should be 0 instead",
-                        ret));
-            }
-        } catch (SQLException e) {
-            if ("42704".equals(e.getSQLState())) {
-                LOGGER.warn("Helper txn ({}) not prepared", helperTxnId);
-                // This is caused by TM actively rolling back the branch while the branch is preparing. We return an
-                // XAException to notify TM to try again later.
-                XAException xe = new XAException("Helper txn (" + helperTxnId + ") not yet prepared, try again");
-                xe.errorCode = XAException.XA_RETRY;
-                throw xe;
-            }
-
-            LOGGER.error("Unexpected SQLException while rolling back helper txn: {}", e.getMessage());
-            resource.forgetHelperTxnId(xaXid);  // forget after actually rolling back!
-            throw new RuntimeException(e);
+        AtomicInteger counter = PG_HELPER_ID_REF_COUNT.get(helperTxnId);
+        if (counter == null) {
+            throw new RuntimeException("Reference counter for helper txn (" + helperTxnId + ") not found");
         }
 
-        resource.forgetHelperTxnId(xaXid);  // forget after actually rolling back!
+        int currentUsage = counter.decrementAndGet();
+        if (currentUsage == 0) {
+            PG_HELPER_ID_REF_COUNT.remove(helperTxnId);
+            try (Statement stmt = originalConnection.createStatement()) {  // do not use wrapped xa stmt
+                stmt.executeUpdate("rollback prepared '" + helperTxnId + "'");
+            } catch (SQLException e) {
+                // TODO: when tested that this doesn't happen, remove the if block (and server's handling of XA_RETRY)
+                if ("42704".equals(e.getSQLState())) {
+                    LOGGER.error("Helper txn ({}) not prepared; should be possible with helper sharing", helperTxnId);
+                    // This is caused by TM actively rolling back the branch while the branch is preparing. We return an
+                    // XAException to notify TM to try again later.
+                    XAException xe = new XAException("Helper txn (" + helperTxnId + ") not yet prepared, try again");
+                    xe.errorCode = XAException.XA_RETRY;
+                    throw xe;
+                }
+
+                LOGGER.error("Unexpected SQLException while rolling back helper txn: {}", e.getMessage());
+                throw new RuntimeException(e);
+            }
+        }
+
         return true;
     }
 
-    private void forgetDummyKey(XAXid xid) {
-        Integer prev = ACTIVE_DUMMY_KEY_MAPPING.remove(xid);
+    private void forgetMysqlDummyKey(XAXid xid) {
+        Integer prev = MYSQL_XID_TO_DUMMY_KEY.remove(xid);
         if (prev == null) {
             // Possible if TM initiated a rollback, and RM is yet to prepare the branch
             return;
         }
 
-        boolean recorded = ACTIVE_DUMMY_KEYS.remove(prev);
+        boolean recorded = MYSQL_ACTIVE_DUMMY_KEYS.remove(prev);
         if (!recorded) {
             throw new RuntimeException(String.format(
                     "Dummy key (%d) mapped to global txn branch (%s) not found in active dummy key set",
@@ -322,30 +346,13 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
           additional CC for commit ordering.
          */
 
-        // Get a unique dummy key (to avoid blocking at dummy writes) and a random dummy value
-        ThreadLocalRandom random = ThreadLocalRandom.current();
-        int key;
-        while (true) {
-            key = Math.floorMod(random.nextInt(), DUMMY_TABLE_SIZE);
-            if (ACTIVE_DUMMY_KEYS.add(key)) {
-                Integer prev = ACTIVE_DUMMY_KEY_MAPPING.putIfAbsent(xaBranchXid, key);
-                if (prev != null) {
-                    ACTIVE_DUMMY_KEYS.remove(key);
-                    // We don't know why this would happen (though programmatically possible) so we do not handle it.
-                    throw new RuntimeException(
-                            String.format("Global txn branch (%s) already associated with dummy key (%d)",
-                                    xaBranchXid,
-                                    prev));
-                }
-                break;
-            }
-        }
-        int value = random.nextInt();
-
         // For MySQL, we add a dummy write; for PostgreSQL, we add a helper txn + a dummy write. Then, original prepare
         // logic resumes.
         try {
             if (DBType.MYSQL.name().equalsIgnoreCase(resource.getDbType())) {
+                int key = getMysqlDummyKey(xaBranchXid);
+                int value = ThreadLocalRandom.current().nextInt();
+
                 try (Statement stmt = createStatement()) {
                     int retry = 0;
                     int affected = 0;
@@ -355,8 +362,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                                 "insert into `" + MYSQL_DUMMY_TABLE + "` (`key`, value) values (" + key + "," + value +
                                         ") on duplicate key update value=" + value);
                         retry++;
-                        // TODO: make "5" configurable
-                        if (retry > 5) {
+                        if (retry > MYSQL_UPDATE_RETRY_LIMIT) {
                             LOGGER.warn(
                                     "MySQL random dummy writes generated conflict with existing rows in {} consecutive attempts! This is super unlikely to occur, please investigate.",
                                     retry);
@@ -364,37 +370,11 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                     }
                 }
             } else if (DBType.POSTGRESQL.name().equalsIgnoreCase(resource.getDbType())) {
-                int helperTxnId;
-                while (true) {
-                    helperTxnId = random.nextInt();
-                    boolean saved = resource.saveHelperTxnId(xaBranchXid, helperTxnId);
-                    if (saved) {
-                        break;
-                    }
-                }
-
-                try (Connection helperConn = resource.getPgHelperConnection()) {
-                    helperConn.setAutoCommit(false);
-
-                    try (Statement helperStmt = helperConn.createStatement()) {
-                        try (ResultSet rs = helperStmt.executeQuery(
-                                "select count(*) from \"" + PG_DUMMY_TABLE + "\" where key=" + key)) {
-                            if (rs.next()) {
-                                rs.getInt(1); // to make sure read is executed in the DB
-                            }
-                        }
-
-                        int ret = helperStmt.executeUpdate("prepare transaction '" + helperTxnId + "'");
-                        if (ret != 0) {
-                            // We don't know why this would happen (though programmatically possible) so we do not handle it.
-                            throw new RuntimeException(String.format(
-                                    "PostgreSQL txn prepare returned %d, which should be 0 instead",
-                                    ret));
-                        }
-                    }
-                }
+                int key = getPgDummyKey(xaBranchXid);
+                int value = ThreadLocalRandom.current().nextInt();
 
                 try (Statement stmt = createStatement()) {
+                    // Unlike MySQL, PostgreSQL does not distinguish matched but value-unchanged rows.
                     int affected;
                     try {
                         affected = stmt.executeUpdate(
@@ -407,7 +387,7 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                                             ") failed due to serialization failure", e);
                         }
 
-                        LOGGER.error("Unexpected SQLException while PG dummy write: " + e.getMessage());
+                        LOGGER.error("Unexpected SQLException while PG dummy write: {}", e.getMessage());
                         throw e;
                     }
                     if (affected != 1) {
@@ -442,13 +422,15 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                 pgConn.setAutoCommit(true);  // to be consistent with originalConnection
 
                 try {
-                    rollbackHelperTxn(xaBranchXid);
+                    releaseHelperTxn(xaBranchXid);
                 } catch (XAException ignored) {
                     // On the RM side, a missing prepared helper txn is only caused by TM-initiated rollback. No action
                     // needed.
                 }
+                forgetPgDummyKey(xaBranchXid);
+            } else {
+                forgetMysqlDummyKey(xaBranchXid);
             }
-            forgetDummyKey(xaBranchXid);
 
             // Branch Report to TC: Failed
             reportStatusToTC(BranchStatus.PhaseOne_Failed);
@@ -611,4 +593,127 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
         }
     }
 
+    private int getMysqlDummyKey(XAXid xid) {
+        while (true) {
+            int key = ThreadLocalRandom.current().nextInt(DUMMY_TABLE_SIZE);
+            if (MYSQL_ACTIVE_DUMMY_KEYS.add(key)) {
+                Integer prev = MYSQL_XID_TO_DUMMY_KEY.putIfAbsent(xid, key);
+                if (prev != null) {
+                    MYSQL_ACTIVE_DUMMY_KEYS.remove(key);
+                    // We don't know why this would happen (though programmatically possible) so we do not handle it.
+                    throw new RuntimeException(String.format(
+                            "Global txn branch (%s) already associated with dummy key (%d)",
+                            xid,
+                            prev));
+                }
+                return key;
+            }
+        }
+    }
+
+    private int getPgDummyKey(XAXid xid) throws SQLException {
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+
+        Pair<Integer, Integer> keyAndHelperId = PG_RESERVED_DUMMY_KEYS_AND_HELPER_IDS.poll();
+        while (keyAndHelperId == null) {
+            synchronized (PG_RESERVED_DUMMY_KEYS_AND_HELPER_IDS) {
+                if (!PG_RESERVED_DUMMY_KEYS_AND_HELPER_IDS.isEmpty()) {
+                    keyAndHelperId = PG_RESERVED_DUMMY_KEYS_AND_HELPER_IDS.poll();
+                    continue;
+                }
+
+                // Inside this if block, reserved set is empty and only current thread is making a new one, so new keys
+                // won't be added to active set, thus the following contains() test is safe.
+
+                HashSet<Integer> newBatch = new HashSet<>();
+                while (newBatch.size() < PG_HELPER_BATCH_SIZE) {
+                    int newKey = random.nextInt(DUMMY_TABLE_SIZE);
+                    if (!PG_ACTIVE_DUMMY_KEYS.contains(newKey)) {
+                        newBatch.add(newKey);
+                    }
+                }
+
+                // We should initiate the new helper inside the synchronized block, to guarantee that helper is prepared
+                // prior to all corresponding original transactions.
+
+                int helperTxnId;
+                AtomicInteger counter = new AtomicInteger(PG_HELPER_BATCH_SIZE);
+                while (true) {
+                    helperTxnId = random.nextInt();
+                    AtomicInteger prevCounter = PG_HELPER_ID_REF_COUNT.put(helperTxnId, counter);
+                    if (prevCounter == null) {
+                        break;
+                    }
+                }
+
+                try (Connection helperConn = resource.getPgHelperConnection()) {
+                    helperConn.setAutoCommit(false);
+
+                    try (Statement helperStmt = helperConn.createStatement()) {
+                        try (ResultSet rs = helperStmt.executeQuery(
+                                "select count(*) from \"" + PG_DUMMY_TABLE + "\" where key=" + keyAndHelperId)) {
+                            if (rs.next()) {
+                                rs.getInt(1); // to make sure read is executed in the DB
+                            }
+                        }
+
+                        int ret = helperStmt.executeUpdate("prepare transaction '" + helperTxnId + "'");
+                        if (ret != 0) {
+                            throw new RuntimeException(String.format(
+                                    "PostgreSQL txn prepare returned %d, which should be 0 instead",
+                                    ret));
+                        }
+                    }
+                }
+
+                // Mark them all active
+                PG_ACTIVE_DUMMY_KEYS.addAll(newBatch);
+
+                // Make them visible in random order
+                List<Integer> asList = new ArrayList<>(newBatch);
+                Collections.shuffle(asList);
+                int firstKey = asList.remove(0);  // take one for ourselves to avoid loop again
+                for (int otherKey : asList) {
+                    PG_RESERVED_DUMMY_KEYS_AND_HELPER_IDS.add(Pair.of(otherKey, helperTxnId));
+                }
+
+                keyAndHelperId = Pair.of(firstKey, helperTxnId);
+            }
+        }
+
+        // associate xid with dummy key
+        Integer prevDummy = PG_XID_TO_DUMMY_KEY.putIfAbsent(xid, keyAndHelperId.getLeft());
+        if (prevDummy != null) {
+            throw new RuntimeException(
+                    String.format("Global txn branch (%s) already associated with dummy key (%d)",
+                            xid,
+                            prevDummy));
+        }
+
+        // associate xid with helper id
+        Integer prevHelper = PG_XID_TO_HELPER_ID.putIfAbsent(xid, keyAndHelperId.getRight());
+        if (prevHelper != null) {
+            throw new RuntimeException(String.format("Global txn branch (%s) already associated with helper txn ID (%d)",
+                    xid,
+                    prevHelper));
+        }
+
+        return keyAndHelperId.getLeft();
+    }
+
+    private void forgetPgDummyKey(XAXid xid) {
+        Integer prev = PG_XID_TO_DUMMY_KEY.remove(xid);
+        if (prev == null) {
+            // Possible if TM initiated a rollback, and RM is yet to prepare the branch
+            return;
+        }
+
+        boolean recorded = PG_ACTIVE_DUMMY_KEYS.remove(prev);
+        if (!recorded) {
+            throw new RuntimeException(String.format(
+                    "Dummy key (%d) mapped to global txn branch (%s) not found in active dummy key set",
+                    prev,
+                    xid));
+        }
+    }
 }

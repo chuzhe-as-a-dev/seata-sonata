@@ -62,8 +62,6 @@ public abstract class BaseDataSourceResource<T extends Holdable> implements Seat
     private boolean shouldBeHeld = false;
 
     protected DataSource poolingPgDataSource;
-    protected ConcurrentMap<XAXid, Integer> xidHelperTxnIdMapping = new ConcurrentHashMap<>();
-    protected ConcurrentSkipListSet<Integer> helperTxnIds = new ConcurrentSkipListSet<>();
 
     private Map<String, T> keeper = new ConcurrentHashMap<>();
 
@@ -238,34 +236,5 @@ public abstract class BaseDataSourceResource<T extends Holdable> implements Seat
 
     public Connection getPgHelperConnection() throws SQLException {
         return poolingPgDataSource.getConnection();
-    }
-
-    public Integer getHelperTxnId(XAXid xid) {
-        return xidHelperTxnIdMapping.get(xid);
-    }
-
-    public boolean saveHelperTxnId(XAXid xid, int helperTxnId) {
-        if (helperTxnIds.add(helperTxnId)) {
-            Integer prev = xidHelperTxnIdMapping.putIfAbsent(xid, helperTxnId);
-            if (prev != null) {
-                helperTxnIds.remove(helperTxnId);
-                throw new RuntimeException(String.format("Global txn branch (%s) already associated with helper txn ID (%d)", xid, prev));
-            }
-            return true;
-        }
-
-        return false; // conflict with another active helper txn
-    }
-
-    public void forgetHelperTxnId(XAXid xid) {
-        Integer prev = xidHelperTxnIdMapping.remove(xid);
-        if (prev == null) {
-            throw new RuntimeException(String.format("Helper txn ID of global txn branch (%s) not found while forgetting", xid));
-        }
-
-        boolean recorded = helperTxnIds.remove(prev);
-        if (!recorded) {
-            throw new RuntimeException(String.format("Helper txn ID (%d) mapped to global txn branch (%s) not found in helper txn id set", prev, xid));
-        }
     }
 }

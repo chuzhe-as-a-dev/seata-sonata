@@ -80,9 +80,13 @@ public class SeataProperties {
 
     private int sonataDummyTableSize;
 
+    private int sonataMysqlUpdateRetryLimit;
+
     private String sonataMysqlDummyTable;
 
     private String sonataPgDummyTable;
+
+    private int sonataPgHelperBatchSize;
 
     public boolean isEnabled() {
         return enabled;
@@ -197,6 +201,15 @@ public class SeataProperties {
         return this;
     }
 
+    public int getSonataMysqlUpdateRetryLimit() {
+        return sonataMysqlUpdateRetryLimit;
+    }
+
+    public SeataProperties setSonataMysqlUpdateRetryLimit(int sonataMysqlUpdateRetryLimit) {
+        this.sonataMysqlUpdateRetryLimit = sonataMysqlUpdateRetryLimit;
+        return this;
+    }
+
     public String getSonataMysqlDummyTable() {
         return sonataMysqlDummyTable;
     }
@@ -212,6 +225,15 @@ public class SeataProperties {
 
     public SeataProperties setSonataPgDummyTable(String sonataPgDummyTable) {
         this.sonataPgDummyTable = sonataPgDummyTable;
+        return this;
+    }
+
+    public int getSonataPgHelperBatchSize() {
+        return sonataPgHelperBatchSize;
+    }
+
+    public SeataProperties setSonataPgHelperBatchSize(int sonataPgHelperBatchSize) {
+        this.sonataPgHelperBatchSize = sonataPgHelperBatchSize;
         return this;
     }
 }
