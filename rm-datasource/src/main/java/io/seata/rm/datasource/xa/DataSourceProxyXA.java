@@ -132,4 +132,10 @@ public class DataSourceProxyXA extends AbstractDataSourceProxyXA {
         return connectionProxyXA;
     }
 
+    public void releaseAllHelpers() throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            ConnectionProxyXA.releaseAllHelpers(connection);
+        }
+    }
+
 }

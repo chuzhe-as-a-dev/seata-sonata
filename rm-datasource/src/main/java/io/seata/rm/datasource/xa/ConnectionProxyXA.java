@@ -716,4 +716,14 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                     xid));
         }
     }
+
+    // This should be hooked inside some AutoCloseable class, but for now we expose it and manually call when benchmark
+    // ends.
+    public static void releaseAllHelpers(Connection conn) throws SQLException {
+        for (int helperTxnId : PG_HELPER_ID_REF_COUNT.keySet()) {
+            try (Statement stmt = conn.createStatement()) {
+                stmt.executeUpdate("rollback prepared '" + helperTxnId + "'");
+            }
+        }
+    }
 }

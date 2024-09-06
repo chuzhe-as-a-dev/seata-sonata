@@ -35,7 +35,7 @@ public class DataSourceProxyHolder {
         return PROXY_MAP.put(origin, proxy);
     }
 
-    static SeataDataSourceProxy get(DataSource origin) {
+    public static SeataDataSourceProxy get(DataSource origin) {
         return PROXY_MAP.get(origin);
     }
 }
