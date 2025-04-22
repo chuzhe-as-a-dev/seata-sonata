@@ -650,10 +650,12 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                     helperConn.setAutoCommit(false);
 
                     try (Statement helperStmt = helperConn.createStatement()) {
-                        try (ResultSet rs = helperStmt.executeQuery(
-                                "select count(*) from \"" + PG_DUMMY_TABLE + "\" where key=" + keyAndHelperId)) {
-                            if (rs.next()) {
-                                rs.getInt(1); // to make sure read is executed in the DB
+                        for (Integer dummyKey: newBatch) {
+                            try (ResultSet rs = helperStmt.executeQuery(
+                                    "select count(*) from \"" + PG_DUMMY_TABLE + "\" where key=" + dummyKey)) {
+                                if (rs.next()) {
+                                    rs.getInt(1); // to make sure read is executed in the DB
+                                }
                             }
                         }
 
