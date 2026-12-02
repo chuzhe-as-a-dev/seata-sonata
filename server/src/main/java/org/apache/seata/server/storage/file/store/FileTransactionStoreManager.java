@@ -20,6 +20,7 @@ import org.apache.seata.common.exception.StoreException;
 import org.apache.seata.common.thread.NamedThreadFactory;
 import org.apache.seata.common.util.BufferUtils;
 import org.apache.seata.common.util.CollectionUtils;
+import org.apache.seata.core.model.GlobalStatus;
 import org.apache.seata.server.session.BranchSession;
 import org.apache.seata.server.session.GlobalSession;
 import org.apache.seata.server.session.SessionCondition;
@@ -122,8 +123,6 @@ public class FileTransactionStoreManager extends AbstractTransactionStoreManager
 
     private static final FlushDiskMode FLUSH_DISK_MODE = StoreConfig.getFlushDiskMode();
 
-    private static final int MAX_WAIT_FOR_FLUSH_TIME_MILLS = 2 * 1000;
-
     private static final int MAX_WAIT_FOR_CLOSE_TIME_MILLS = 2 * 1000;
 
     private static final int INT_BYTE_SIZE = 4;
@@ -195,16 +194,25 @@ public class FileTransactionStoreManager extends AbstractTransactionStoreManager
         } finally {
             writeSessionLock.unlock();
         }
-        flushDisk(curFileTrxNum, currFileChannel);
+        flushDisk(curFileTrxNum, currFileChannel, isCommitDecision(logOperation, session));
         return true;
     }
 
-    private void flushDisk(long curFileNum, FileChannel currFileChannel) {
+    // 2PC lets the coordinator announce and carry out a commit only once the decision is on disk
+    private static boolean isCommitDecision(LogOperation logOperation, SessionStorable session) {
+        if (logOperation != LogOperation.GLOBAL_UPDATE) {
+            return false;
+        }
+        GlobalStatus status = ((GlobalSession) session).getStatus();
+        return status == GlobalStatus.Committing || status == GlobalStatus.AsyncCommitting;
+    }
 
-        if (FLUSH_DISK_MODE == FlushDiskMode.SYNC_MODEL) {
+    private void flushDisk(long curFileNum, FileChannel currFileChannel, boolean commitDecision) {
+
+        if (FLUSH_DISK_MODE == FlushDiskMode.SYNC_MODEL || commitDecision) {
             SyncFlushRequest syncFlushRequest = new SyncFlushRequest(curFileNum, currFileChannel);
             writeDataFileRunnable.putRequest(syncFlushRequest);
-            syncFlushRequest.waitForFlush(MAX_WAIT_FOR_FLUSH_TIME_MILLS);
+            syncFlushRequest.waitForFlush();
         } else {
             writeDataFileRunnable.putRequest(new AsyncFlushRequest(curFileNum, currFileChannel));
         }
@@ -516,9 +524,9 @@ public class FileTransactionStoreManager extends AbstractTransactionStoreManager
             this.countDownLatch.countDown();
         }
 
-        public void waitForFlush(long timeout) {
+        public void waitForFlush() {
             try {
-                this.countDownLatch.await(timeout, TimeUnit.MILLISECONDS);
+                this.countDownLatch.await();
             } catch (InterruptedException e) {
                 LOGGER.error("Interrupted", e);
             }
