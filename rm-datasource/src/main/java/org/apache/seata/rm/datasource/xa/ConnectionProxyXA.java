@@ -506,13 +506,11 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                 reportStatusToTC(BranchStatus.PhaseOne_RDONLY);
             }
         } catch (XAException xe) {
-            // Some drivers (e.g., PG) do not automatically roll back and reset autocommit when failing to prepare,
-            // which would cause the later reuse of the connection to fail at init(). Thus, we do it manually.
-            // The Seata 2.0.0 patch applied this cleanup only to PostgreSQL. It was later generalized to all
-            // databases and may be overly broad; keep the current behavior unless an actual failure requires us to
-            // revisit it.
-            originalConnection.rollback();
-            originalConnection.setAutoCommit(true);
+            // A failed PG prepare leaves its local transaction open, whereas checkTimeout has rolled the branch back
+            if (!originalConnection.getAutoCommit()) {
+                originalConnection.rollback();
+                originalConnection.setAutoCommit(true);
+            }
 
             if (((DataSourceProxyXA) resource).sonataShimEnabled) {
                 if (((DataSourceProxyXA) resource).sonataSsiShimEnabled) {
