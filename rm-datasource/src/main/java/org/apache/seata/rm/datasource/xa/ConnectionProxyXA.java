@@ -675,14 +675,18 @@ public class ConnectionProxyXA extends AbstractConnectionProxyXA implements Hold
                     helperConn.setAutoCommit(false);
 
                     try (Statement helperStmt = helperConn.createStatement()) {
+                        // One round trip of point reads, which keep the predicate locks on single keys unlike an IN list
+                        StringBuilder reads = new StringBuilder();
                         for (Integer dummyKey : newBatch) {
-                            try (ResultSet rs = helperStmt.executeQuery(
-                                    "select count(*) from \"" + DUMMY_TABLE + "\" where key=" + dummyKey)) {
-                                if (rs.next()) {
-                                    rs.getInt(1); // to make sure read is executed in the DB
-                                }
-                            }
+                            reads.append("select count(*) from \"").append(DUMMY_TABLE).append("\" where key=")
+                                    .append(dummyKey).append(';');
                         }
+                        helperStmt.execute(reads.toString());
+                        do {
+                            try (ResultSet rs = helperStmt.getResultSet()) {
+                                rs.next();
+                            }
+                        } while (helperStmt.getMoreResults());
 
                         int ret = helperStmt.executeUpdate("prepare transaction '" + helperTxnId + "'");
                         if (ret != 0) {
